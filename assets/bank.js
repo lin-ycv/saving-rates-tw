@@ -40,6 +40,7 @@ function buildComboChart(diagram) {
   // qualifying threshold, the nominal promotional tier is not earned.
   function effectiveAt(balance) {
     if (balance <= 0) return 0;
+    if (Number(diagram.min_interest_balance) > 0 && balance < Number(diagram.min_interest_balance)) return 0;
     let left = balance;
     let weighted = 0;
     for (let i = 0; i < tiers.length; i++) {
@@ -55,12 +56,14 @@ function buildComboChart(diagram) {
     }
     return weighted / balance;
   }
-  const samples = [];
-
-  for (let index = 1; index <= 100; index += 1) {
-    const amount = total * index / 100;
-    samples.push([amount, effectiveAt(amount)]);
-  }
+  // Include exact thresholds, tier endpoints and maximum-plateau endpoint.
+  const candidates=new Set(Array.from({length:201},(_,i)=>total*(i+1)/201));
+  let boundary=0;
+  for(const tier of tiers){boundary+=tier.chartAmount;candidates.add(boundary);}
+  if(qualifyingMinimum>0 && qualifyingMinimum<=total){candidates.add(qualifyingMinimum);if(qualifyingMinimum>1)candidates.add(qualifyingMinimum-1);}
+  if(Number(diagram.min_interest_balance)>0)candidates.add(Number(diagram.min_interest_balance));
+  const samples=[...candidates].filter(amount=>amount>0&&amount<=total).sort((a,b)=>a-b).map(amount=>[amount,effectiveAt(amount)]);
+  const peak=samples.reduce((best,point)=>!best||point[1]>=best[1]-1e-8?point:best,null);
 
   const maximumRate = Math.max(
     ...rates,
@@ -129,6 +132,16 @@ function buildComboChart(diagram) {
     .map(([amount, rate]) => `${xPosition(amount)},${yPosition(rate)}`)
     .join(" ");
   const overall = effectiveAt(total);
+  const peakX=xPosition(peak[0]),peakY=yPosition(peak[1]),calloutWidth=190;
+  const calloutX=Math.max(left,Math.min(width-right-calloutWidth,peakX-calloutWidth/2));
+  const calloutY=Math.max(6,peakY-52);
+  const peakMarker=`<circle class="effective-peak-halo" cx="${peakX}" cy="${peakY}" r="10"/>
+    <circle class="effective-peak-node" cx="${peakX}" cy="${peakY}" r="6"/>
+    <g class="effective-peak-callout" role="img" aria-label="最高有效年利率 ${peak[1].toFixed(3)}%，對應存款 ${amountLabel(peak[0])}元">
+      <rect x="${calloutX}" y="${calloutY}" width="${calloutWidth}" height="39" rx="9"/>
+      <text x="${calloutX+calloutWidth/2}" y="${calloutY+15}" text-anchor="middle">最高有效 ${peak[1].toFixed(3)}%</text>
+      <text class="peak-amount" x="${calloutX+calloutWidth/2}" y="${calloutY+30}" text-anchor="middle">存款 ${escapeHtml(amountLabel(peak[0]))} 元</text>
+    </g>`;
 
   return `
     <div class="combo-chart-wrap">
@@ -145,6 +158,7 @@ function buildComboChart(diagram) {
         ${bars.join("")}
         <polyline class="effective-line ${verified ? "" : "unverified"}" points="${linePoints}"></polyline>
         ${boundaryPoints.join("")}
+        ${peakMarker}
         <text class="axis-title" transform="translate(20,${top+plotHeight/2}) rotate(-90)" text-anchor="middle">年利率</text>
         <text class="axis-title" x="${left+plotWidth/2}" y="${height-12}" text-anchor="middle">存款金額（新臺幣）</text>
       </svg>
@@ -153,7 +167,7 @@ function buildComboChart(diagram) {
         <span><i class="key-line"></i>累積／有效利率</span>
         ${verified ? "" : '<span class="unverified-key">含未確認資料／示意範圍</span>'}
       </div>
-      <p class="combo-caption">${qualifyingMinimum ? `加碼須符合當月平均餘額至少 ${amountLabel(qualifyingMinimum)}及指定任務；未達條件的曲線以基本利率保守試算。圖中階梯利率為符合資格後的級距利率。` : ''}${tiers.some(tier => tier.illustrative) ? '圖中「無上限」級距僅為顯示用示意寬度，不代表銀行額度上限。' : ''} 存滿圖示範圍時，整體加權平均約為 <strong>${overall.toFixed(2)}%</strong>。</p>
+      <p class="combo-caption">${qualifyingMinimum ? `加碼須符合當月平均餘額至少 ${amountLabel(qualifyingMinimum)}及指定任務；未達條件的曲線以基本利率保守試算。圖中階梯利率為符合資格後的級距利率。` : ''}${tiers.some(tier => tier.illustrative) ? '圖中「無上限」級距僅為顯示用示意寬度，不代表銀行額度上限。' : ''} 有效利率最高點為 <strong>${peak[1].toFixed(3)}%</strong>（本金 ${amountLabel(peak[0])}）；存滿圖示範圍時整體加權平均約 <strong>${overall.toFixed(2)}%</strong>。</p>
     </div>
   `;
 }

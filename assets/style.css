@@ -1864,3 +1864,10 @@ body{
   color:#8a3d37;
   font-size:.72rem;
 }
+
+/* Highest point of whole-account effective-rate curve */
+.effective-peak-halo{fill:#ffffff;stroke:#7c3aed;stroke-width:3}
+.effective-peak-node{fill:#7c3aed;stroke:white;stroke-width:1.5}
+.effective-peak-callout rect{fill:#f3efff;stroke:#7c3aed;stroke-width:1.5}
+.effective-peak-callout text{fill:#41238e;font-size:13px;font-weight:800}
+.effective-peak-callout .peak-amount{font-size:12px;font-weight:650}
