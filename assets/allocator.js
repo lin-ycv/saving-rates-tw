@@ -307,6 +307,25 @@ function createPlan(bank, diagram, diagramIndex) {
     .reduce((sum, tier) => sum + tier.capacity, 0);
 
   const minInterestBalance = Math.max(0, Number(diagram.min_interest_balance) || 0);
+  // The qualifying threshold is a monthly-average balance requirement, not a
+  // promotional tier. Model it separately so 4% on 100k is never treated as
+  // 4% on a smaller, ineligible account balance.
+  const minimumQualifyingBalance = Math.max(0, Number(diagram.minimum_qualifying_balance) || 0);
+  const qualificationFallbackRate = Number(diagram.qualification_fallback_rate);
+  const qualificationFallbackFirstRate = Number(diagram.qualification_fallback_first_rate);
+  const qualifyingEffectiveRate = minimumQualifyingBalance > 0
+    ? (() => {
+        let amount = minimumQualifyingBalance;
+        let interest = 0;
+        for (const tier of tiers) {
+          const used = Math.min(amount, tier.capacityMode === "finite" ? tier.capacity : amount);
+          interest += used * tier.rate / 100;
+          amount -= used;
+          if (amount <= 0) break;
+        }
+        return interest / minimumQualifyingBalance * 100;
+      })()
+    : null;
 
   const economicSignature = tiers.map(tier => {
     const mode = tier.capacityMode === "finite"
@@ -316,7 +335,8 @@ function createPlan(bank, diagram, diagramIndex) {
         : "x";
     const overflow = tier.isTrailingPostedOverflow ? "p" : "";
     return `${mode}@${Number(tier.rate)}${overflow}`;
-  }).join("|") + `|min=${minInterestBalance}`;
+  }).join("|") + `|min=${minInterestBalance}` + (minimumQualifyingBalance > 0
+    ? `|qual=${minimumQualifyingBalance}|fallback=${qualificationFallbackRate}|fallbackFirst=${qualificationFallbackFirstRate}` : "");
 
   const id = `${bank.slug}::${diagramIndex}`;
   const fingerprint = hashString(JSON.stringify({
@@ -327,6 +347,7 @@ function createPlan(bank, diagram, diagramIndex) {
     description: diagram.description,
     verified: diagram.verified !== false,
     minInterestBalance,
+    ...(minimumQualifyingBalance > 0 ? {minimumQualifyingBalance, qualificationFallbackRate, qualificationFallbackFirstRate} : {}),
     tiers: diagram.tiers,
     postedOverflowStart: trailingPostedStart,
   }));
@@ -339,6 +360,10 @@ function createPlan(bank, diagram, diagramIndex) {
     description: diagram.description,
     verified: diagram.verified !== false,
     minInterestBalance,
+    minimumQualifyingBalance,
+    qualificationFallbackRate,
+    qualificationFallbackFirstRate,
+    qualifyingEffectiveRate,
     tiers,
     recommendationTiers,
     capacityMode,
@@ -351,6 +376,8 @@ function createPlan(bank, diagram, diagramIndex) {
     maxRate: tiers.length
       ? Math.max(...tiers.map(tier => tier.rate))
       : 0,
+    displayRate: qualifyingEffectiveRate ?? (tiers.length
+      ? Math.max(...tiers.map(tier => tier.rate)) : 0),
     fingerprint,
     economicSignature,
   };
@@ -425,7 +452,7 @@ function chooseConservativePlan(bankSlug) {
   const candidates = existingPlans.length ? existingPlans : plans;
 
   return candidates.sort((a, b) => {
-    if (a.maxRate !== b.maxRate) return a.maxRate - b.maxRate;
+    if (a.displayRate !== b.displayRate) return a.displayRate - b.displayRate;
     if (a.verified !== b.verified) return a.verified ? -1 : 1;
     return a.label.localeCompare(b.label, "zh-Hant");
   })[0];
@@ -482,7 +509,7 @@ function populatePlanSelect(bankSlug, preferredPlanIndex = null) {
   select.innerHTML = plans.length
     ? plans.map(plan => `
         <option value="${escapeHtml(plan.id)}">
-          ${escapeHtml(plan.label)}｜最高 ${formatRate(plan.maxRate)}｜${escapeHtml(planCapacityLabel(plan))}
+          ${escapeHtml(plan.label)}｜${plan.minimumQualifyingBalance ? `整筆有效約 ${formatRate(plan.displayRate)}（門檻 ${compactMoney(plan.minimumQualifyingBalance)}）` : `最高 ${formatRate(plan.maxRate)}`}｜${escapeHtml(planCapacityLabel(plan))}
         </option>
       `).join("")
     : '<option value="">此銀行沒有可用方案</option>';
@@ -686,35 +713,53 @@ function calculatePlanInterest(plan, balance) {
   let postedOverflowAmount = 0;
   let postedOverflowInterest = 0;
   const allocations = [];
+  const qualifiedByBalance = plan.minimumQualifyingBalance === 0 ||
+    balance >= plan.minimumQualifyingBalance;
+  const appliedRateForTier = tier => {
+    if (qualifiedByBalance) return tier.rate;
+    if (!Number.isFinite(plan.qualificationFallbackRate)) return 0;
+    return tier.index === 0 && Number.isFinite(plan.qualificationFallbackFirstRate)
+      ? plan.qualificationFallbackFirstRate : plan.qualificationFallbackRate;
+  };
 
   for (const tier of plan.tiers) {
     if (remaining <= 0) break;
 
     if (tier.capacityMode === "finite") {
       const used = Math.min(remaining, tier.capacity);
-      const interest = used * tier.rate / 100;
+      const appliedRate = appliedRateForTier(tier);
+      const interest = used * appliedRate / 100;
       annualInterest += interest;
       knownPrincipal += used;
       remaining -= used;
       if (tier.isTrailingPostedOverflow) {
-        postedOverflowAmount += used;
-        postedOverflowInterest += interest;
+        // The posted-rate principal needed to qualify for a high-rate tier
+        // is mandatory, NOT transferable promotional overflow.
+        const protectedBefore = Math.max(0, plan.minimumQualifyingBalance - (knownPrincipal - used));
+        const actualOverflow = Math.max(0, used - protectedBefore);
+        postedOverflowAmount += actualOverflow;
+        postedOverflowInterest += actualOverflow * appliedRate / 100;
       }
-      allocations.push({ tier, used, interest });
+      allocations.push({ tier, used, interest, appliedRate });
       continue;
     }
 
     if (tier.capacityMode === "unlimited") {
       const used = remaining;
-      const interest = used * tier.rate / 100;
+      const appliedRate = appliedRateForTier(tier);
+      const interest = used * appliedRate / 100;
       annualInterest += interest;
       knownPrincipal += used;
       remaining = 0;
       if (tier.isTrailingPostedOverflow) {
-        postedOverflowAmount += used;
-        postedOverflowInterest += interest;
+        // The posted-rate principal needed to qualify for a high-rate tier
+        // is mandatory, NOT transferable promotional overflow.
+        const protectedBefore = Math.max(0, plan.minimumQualifyingBalance - (knownPrincipal - used));
+        const actualOverflow = Math.max(0, used - protectedBefore);
+        postedOverflowAmount += actualOverflow;
+        postedOverflowInterest += actualOverflow * appliedRate / 100;
       }
-      allocations.push({ tier, used, interest });
+      allocations.push({ tier, used, interest, appliedRate });
       break;
     }
 
@@ -757,11 +802,20 @@ function calculatePlanInterest(plan, balance) {
     complete,
     effectiveRate,
     allocations,
+    qualifiedByBalance,
   };
 }
 
 function planStatus(plan, calculation) {
   const balance = calculation.balance;
+  if (plan.minimumQualifyingBalance && !calculation.qualifiedByBalance) {
+    return {
+      className: "is-unknown",
+      title: `尚未達 ${compactMoney(plan.minimumQualifyingBalance)} 資格門檻`,
+      detail: "優惠須符合當月平均餘額及指定任務；現以基本利率保守試算，並非可領4%。",
+      remaining: plan.minimumQualifyingBalance - balance,
+    };
+  }
 
   if (plan.hasPostedOverflow) {
     const promotionalRemaining = Math.max(
@@ -854,11 +908,16 @@ function renderTierBreakdown(plan, calculation) {
       item => item.tier.index === tier.index
     );
     const used = allocation?.used || 0;
+    const shownRate = allocation?.appliedRate ?? (
+      !calculation.qualifiedByBalance
+        ? (tier.index === 0 ? plan.qualificationFallbackFirstRate : plan.qualificationFallbackRate)
+        : tier.rate
+    );
 
     return `
       <div class="allocator-tier-chip ${used > 0 ? "has-balance" : ""} ${tier.capacityMode} ${tier.isTrailingPostedOverflow ? "posted-overflow-tier" : ""}">
         <span>${escapeHtml(tier.displayLabel)}</span>
-        <strong>${formatRate(tier.rate)}</strong>
+        <strong>${formatRate(shownRate)}</strong>
         <small>${used > 0 ? `目前 ${formatMoney(used)}` : "目前未使用"}</small>
       </div>
     `;
@@ -917,8 +976,8 @@ function renderSelections() {
   // Do not reorder selections: storage, exports, and balances retain their
   // original plan IDs and order, and typing in a balance field keeps focus.
   const sortedSelections = [...selections].sort((a, b) =>
-    (plansById.get(b.planId)?.maxRate ?? -1) -
-    (plansById.get(a.planId)?.maxRate ?? -1)
+    (plansById.get(b.planId)?.displayRate ?? -1) -
+    (plansById.get(a.planId)?.displayRate ?? -1)
   );
 
   wrapper.innerHTML = sortedSelections.map(selection => {
@@ -936,9 +995,12 @@ function renderSelections() {
         </div>
 
         <div class="allocator-rate-block">
-          <span class="allocator-rate">最高 ${formatRate(plan.maxRate)}</span>
+          <span class="allocator-rate">${plan.minimumQualifyingBalance
+            ? `目前有效 ${formatRate(calculation.effectiveRate)}（存滿 ${compactMoney(plan.minimumQualifyingBalance)}後約 ${formatRate(plan.displayRate)}）`
+            : `最高 ${formatRate(plan.maxRate)}`}</span>
           ${rateBadge(plan.verified)}
-          <small>${escapeHtml(tierRateSummary(plan))}</small>
+          <small>${escapeHtml(tierRateSummary(plan))}${plan.minimumQualifyingBalance
+            ? `；須月均存款達 ${compactMoney(plan.minimumQualifyingBalance)} 並完成任務，否則僅按基本利率估算` : ""}</small>
         </div>
 
         <div class="allocator-capacity-block">
@@ -1039,6 +1101,10 @@ function refreshPlanRow(row, plan, selection) {
   const statusDetail = row.querySelector(".allocator-status span");
   const interestTitle = row.querySelector(".allocator-interest-block strong");
   const interestDetail = row.querySelector(".allocator-interest-block small");
+  const rateLabel = row.querySelector(".allocator-rate");
+  if (rateLabel && plan.minimumQualifyingBalance) {
+    rateLabel.textContent = `目前整筆有效 ${formatRate(calculation.effectiveRate)}；達標參考 ${formatRate(plan.displayRate)}`;
+  }
   const breakdown = row.querySelector(".allocator-tier-breakdown");
   const overflowControl = row.querySelector("[data-overflow-control]");
 
@@ -1115,6 +1181,18 @@ function renderSummary() {
 }
 
 function nextRecommendationSegment(plan, balance) {
+  if (plan.minimumQualifyingBalance > 0 && balance < plan.minimumQualifyingBalance) {
+    const required = plan.minimumQualifyingBalance - balance;
+    const before = calculatePlanInterest(plan, balance).annualInterest;
+    const after = calculatePlanInterest(plan, plan.minimumQualifyingBalance).annualInterest;
+    return {
+      plan,
+      tier: plan.tiers[0],
+      available: required,
+      minimumToActivate: required,
+      rate: (after - before) / required * 100,
+    };
+  }
   let remainingBalance = Math.max(0, balance);
 
   for (const tier of plan.recommendationTiers) {
@@ -1290,9 +1368,10 @@ function currentWithdrawalSegment(plan, balance) {
   return {
     plan,
     tier: occupied.tier,
-    available: occupied.used,
+    available: calculation.postedOverflowAmount > 0 && occupied.tier.isTrailingPostedOverflow
+      ? calculation.postedOverflowAmount : occupied.used,
     rate: occupied.tier.rate,
-    priority: occupied.tier.isTrailingPostedOverflow ? 1 : 2,
+    priority: occupied.tier.isTrailingPostedOverflow && calculation.postedOverflowAmount > 0 ? 1 : 2,
     label: occupied.tier.displayLabel,
   };
 }
@@ -1320,13 +1399,18 @@ function buildSpendingRecommendations() {
         // allocator not to touch that account's trailing overflow.
         if (
           selection.ignoreOverflowReallocation &&
-          segment.tier?.isTrailingPostedOverflow
+          segment.priority === 1
         ) {
           return null;
         }
 
+        const previewAmount = Math.min(remainingNeed, segment.available, balance);
+        const previewLoss = calculatePlanInterest(plan, balance).annualInterest -
+          calculatePlanInterest(plan, balance - previewAmount).annualInterest;
         return {
           ...segment,
+          rate: segment.rate == null ? null :
+            (plan.minimumQualifyingBalance ? previewLoss / previewAmount * 100 : segment.rate),
           selection,
           balance,
         };
@@ -1404,7 +1488,7 @@ function buildCurrentAllocationRebalancing(virtualBalances) {
 
         if (
           selection.ignoreOverflowReallocation &&
-          segment.tier?.isTrailingPostedOverflow
+          segment.priority === 1
         ) {
           return null;
         }
@@ -1453,6 +1537,12 @@ function buildCurrentAllocationRebalancing(virtualBalances) {
           return;
         }
 
+        const candidateAmount = Math.min(source.available, source.balance, destination.available);
+        const sourceLostInterest = calculatePlanInterest(source.plan, source.balance).annualInterest -
+          calculatePlanInterest(source.plan, source.balance - candidateAmount).annualInterest;
+        const destinationAddedInterest = calculatePlanInterest(destination.plan, destination.balance + candidateAmount).annualInterest -
+          calculatePlanInterest(destination.plan, destination.balance).annualInterest;
+        if (sourceLostInterest >= destinationAddedInterest - RATE_EPSILON) return;
         pairs.push({
           source,
           destination,
@@ -1528,7 +1618,7 @@ function buildCurrentAllocationRebalancing(virtualBalances) {
       targetBalance: sourceTarget,
       sourceLabel,
       transferKind:
-        best.source.tier?.isTrailingPostedOverflow
+        best.source.priority === 1
           ? "posted-overflow"
           : "general-rebalance",
       destinationPlan: best.destination.plan,

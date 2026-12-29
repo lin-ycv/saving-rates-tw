@@ -33,20 +33,33 @@ function buildComboChart(diagram) {
 
   const verified = diagram.verified !== false;
   const rates = tiers.map(tier => Number(tier.rate));
+  const qualifyingMinimum = Number(diagram.minimum_qualifying_balance) || 0;
+  const basicRate = Number(diagram.qualification_fallback_rate);
+  const basicFirstRate = Number(diagram.qualification_fallback_first_rate);
+  // Draw the actual whole-account effective rate. Below the monthly-average
+  // qualifying threshold, the nominal promotional tier is not earned.
+  function effectiveAt(balance) {
+    if (balance <= 0) return 0;
+    let left = balance;
+    let weighted = 0;
+    for (let i = 0; i < tiers.length; i++) {
+      const tier = tiers[i];
+      const used = Math.min(left, tier.chartAmount);
+      const nominal = Number(tier.rate);
+      const applied = qualifyingMinimum && balance < qualifyingMinimum
+        ? (i === 0 && Number.isFinite(basicFirstRate) ? basicFirstRate : basicRate)
+        : nominal;
+      weighted += used * applied;
+      left -= used;
+      if (left <= 0) break;
+    }
+    return weighted / balance;
+  }
   const samples = [];
 
   for (let index = 1; index <= 100; index += 1) {
     const amount = total * index / 100;
-    let remaining = amount;
-    let weighted = 0;
-
-    for (const tier of tiers) {
-      const used = Math.min(remaining, tier.chartAmount);
-      weighted += used * Number(tier.rate);
-      remaining -= used;
-      if (remaining <= 0) break;
-    }
-    samples.push([amount, weighted / amount]);
+    samples.push([amount, effectiveAt(amount)]);
   }
 
   const maximumRate = Math.max(
@@ -107,7 +120,7 @@ function buildComboChart(diagram) {
     bars.push(`<text class="bar-range-label" x="${x+segmentWidth/2}" y="${baseline-9}" text-anchor="middle">${escapeHtml(tier.illustrative ? '無上限（示意）' : tier.range_label)}</text>`);
 
     weightedSum += tier.chartAmount * Number(tier.rate);
-    const effective = weightedSum / end;
+    const effective = effectiveAt(end);
     boundaryPoints.push(`<circle class="effective-point" cx="${xPosition(end)}" cy="${yPosition(effective)}" r="5"/>`);
     boundaryPoints.push(`<text class="effective-label" x="${xPosition(end)}" y="${yPosition(effective)-11}" text-anchor="middle">${effective.toFixed(2)}%</text>`);
   });
@@ -115,11 +128,7 @@ function buildComboChart(diagram) {
   const linePoints = samples
     .map(([amount, rate]) => `${xPosition(amount)},${yPosition(rate)}`)
     .join(" ");
-  const overall = tiers.reduce(
-    (sum, tier) =>
-      sum + tier.chartAmount * Number(tier.rate),
-    0,
-  ) / total;
+  const overall = effectiveAt(total);
 
   return `
     <div class="combo-chart-wrap">
@@ -144,7 +153,7 @@ function buildComboChart(diagram) {
         <span><i class="key-line"></i>累積／有效利率</span>
         ${verified ? "" : '<span class="unverified-key">含未確認資料／示意範圍</span>'}
       </div>
-      <p class="combo-caption">${tiers.some(tier => tier.illustrative) ? '圖中「無上限」級距僅為顯示用示意寬度，不代表銀行額度上限。' : ''} 存滿圖示範圍時，整體加權平均約為 <strong>${overall.toFixed(2)}%</strong>。</p>
+      <p class="combo-caption">${qualifyingMinimum ? `加碼須符合當月平均餘額至少 ${amountLabel(qualifyingMinimum)}及指定任務；未達條件的曲線以基本利率保守試算。圖中階梯利率為符合資格後的級距利率。` : ''}${tiers.some(tier => tier.illustrative) ? '圖中「無上限」級距僅為顯示用示意寬度，不代表銀行額度上限。' : ''} 存滿圖示範圍時，整體加權平均約為 <strong>${overall.toFixed(2)}%</strong>。</p>
     </div>
   `;
 }
