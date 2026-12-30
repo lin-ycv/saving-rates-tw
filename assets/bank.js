@@ -132,15 +132,17 @@ function buildComboChart(diagram) {
     .map(([amount, rate]) => `${xPosition(amount)},${yPosition(rate)}`)
     .join(" ");
   const overall = effectiveAt(total);
-  const peakX=xPosition(peak[0]),peakY=yPosition(peak[1]),calloutWidth=190;
-  const calloutX=Math.max(left,Math.min(width-right-calloutWidth,peakX-calloutWidth/2));
-  const calloutY=Math.max(6,peakY-52);
-  const peakMarker=`<circle class="effective-peak-halo" cx="${peakX}" cy="${peakY}" r="10"/>
-    <circle class="effective-peak-node" cx="${peakX}" cy="${peakY}" r="6"/>
-    <g class="effective-peak-callout" role="img" aria-label="最高有效年利率 ${peak[1].toFixed(3)}%，對應存款 ${amountLabel(peak[0])}元">
-      <rect x="${calloutX}" y="${calloutY}" width="${calloutWidth}" height="39" rx="9"/>
-      <text x="${calloutX+calloutWidth/2}" y="${calloutY+15}" text-anchor="middle">最高有效 ${peak[1].toFixed(3)}%</text>
-      <text class="peak-amount" x="${calloutX+calloutWidth/2}" y="${calloutY+30}" text-anchor="middle">存款 ${escapeHtml(amountLabel(peak[0]))} 元</text>
+  const peakX = xPosition(peak[0]);
+  const peakY = yPosition(peak[1]);
+  const peakDescription = `最高有效年利率 ${peak[1].toFixed(3)}%，對應存款 ${amountLabel(peak[0])} 元`;
+  // The marker stays on the curve, while its explanation lives BELOW the SVG
+  // so it can never hide tier bars, axis labels, or other plotted values.
+  const peakMarker = `
+    <g class="effective-peak-trigger" tabindex="0" role="button"
+       aria-label="${escapeHtml(peakDescription)}；點選查看說明" aria-expanded="false">
+      <circle class="effective-peak-hit" cx="${peakX}" cy="${peakY}" r="17"/>
+      <circle class="effective-peak-halo" cx="${peakX}" cy="${peakY}" r="10"/>
+      <circle class="effective-peak-node" cx="${peakX}" cy="${peakY}" r="6"/>
     </g>`;
 
   return `
@@ -162,9 +164,14 @@ function buildComboChart(diagram) {
         <text class="axis-title" transform="translate(20,${top+plotHeight/2}) rotate(-90)" text-anchor="middle">年利率</text>
         <text class="axis-title" x="${left+plotWidth/2}" y="${height-12}" text-anchor="middle">存款金額（新臺幣）</text>
       </svg>
+      <div class="effective-peak-note" role="status" aria-live="polite">
+        <strong>最高有效 ${peak[1].toFixed(3)}%</strong>
+        <span>對應存款 ${escapeHtml(amountLabel(peak[0]))} 元</span>
+      </div>
       <div class="chart-key">
         <span><i class="key-box"></i>各級距邊際利率</span>
         <span><i class="key-line"></i>累積／有效利率</span>
+        <span class="peak-interaction-hint">點選或將游標移至紫色最高點查看</span>
         ${verified ? "" : '<span class="unverified-key">含未確認資料／示意範圍</span>'}
       </div>
       <p class="combo-caption">${qualifyingMinimum ? `加碼須符合當月平均餘額至少 ${amountLabel(qualifyingMinimum)}及指定任務；未達條件的曲線以基本利率保守試算。圖中階梯利率為符合資格後的級距利率。` : ''}${tiers.some(tier => tier.illustrative) ? '圖中「無上限」級距僅為顯示用示意寬度，不代表銀行額度上限。' : ''} 有效利率最高點為 <strong>${peak[1].toFixed(3)}%</strong>（本金 ${amountLabel(peak[0])}）；存滿圖示範圍時整體加權平均約 <strong>${overall.toFixed(2)}%</strong>。</p>
@@ -376,6 +383,33 @@ function renderBankPage(bank, reportDate, activePlanIndex = 0) {
   `;
 
   bindTierTabs(bank.slug);
+  // Click/tap toggles the accessible note on touch screens; hover and keyboard
+  // focus are handled by CSS. Escape dismisses a pinned note.
+  document.querySelectorAll(".combo-chart-wrap").forEach(wrap => {
+    const trigger = wrap.querySelector(".effective-peak-trigger");
+    if (!trigger) return;
+    const closeNote = () => {
+      wrap.classList.remove("peak-note-open");
+      trigger.setAttribute("aria-expanded", "false");
+    };
+    trigger.addEventListener("click", event => {
+      event.stopPropagation();
+      const open = wrap.classList.toggle("peak-note-open");
+      trigger.setAttribute("aria-expanded", String(open));
+    });
+    trigger.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      } else if (event.key === "Escape") {
+        closeNote();
+        trigger.blur();
+      }
+    });
+    document.addEventListener("click", event => {
+      if (!wrap.contains(event.target)) closeNote();
+    });
+  });
 }
 
 async function start() {

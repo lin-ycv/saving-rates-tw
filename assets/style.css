@@ -1865,9 +1865,30 @@ body{
   font-size:.72rem;
 }
 
-/* Highest point of whole-account effective-rate curve */
-.effective-peak-halo{fill:#ffffff;stroke:#7c3aed;stroke-width:3}
-.effective-peak-node{fill:#7c3aed;stroke:white;stroke-width:1.5}
-.effective-peak-callout rect{fill:#f3efff;stroke:#7c3aed;stroke-width:1.5}
-.effective-peak-callout text{fill:#41238e;font-size:13px;font-weight:800}
-.effective-peak-callout .peak-amount{font-size:12px;font-weight:650}
+/* Highest effective rate: an interactive node with a note OUTSIDE the plot. */
+.effective-peak-trigger{cursor:pointer;outline:none}
+.effective-peak-hit{fill:transparent;pointer-events:all}
+.effective-peak-halo{fill:#ffffff;stroke:#7c3aed;stroke-width:3;pointer-events:none}
+.effective-peak-node{fill:#7c3aed;stroke:#fff;stroke-width:1.5;pointer-events:none}
+.effective-peak-trigger:focus-visible .effective-peak-halo,
+.effective-peak-trigger:hover .effective-peak-halo{stroke:#4c1d95;stroke-width:5}
+.effective-peak-note{
+  display:none;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:5px 14px;
+  padding:9px 13px;
+  margin-top:8px;
+  width:fit-content;
+  max-width:100%;
+  border:1px solid #a78bfa;
+  border-radius:10px;
+  background:#f5f3ff;
+  color:#4c1d95;
+  font-size:.9rem;
+}
+.effective-peak-note strong{font-weight:850}
+.combo-chart-wrap:has(.effective-peak-trigger:hover) .effective-peak-note,
+.combo-chart-wrap:has(.effective-peak-trigger:focus-visible) .effective-peak-note,
+.combo-chart-wrap.peak-note-open .effective-peak-note{display:flex}
+.peak-interaction-hint{color:#6d5c98;font-size:.81rem}
